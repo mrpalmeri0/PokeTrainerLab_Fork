@@ -1,0 +1,86 @@
+import Foundation
+import PokeTrainerLabDomain
+
+extension TCGDexMapper {
+    static func mapPricing(
+        englishDetail: TCGDexCardDetailDTO,
+        language: CardLanguage
+    ) -> CardPricing? {
+        guard let baseID = englishDetail.id?.nonEmpty,
+              let pricing = englishDetail.pricing else { return nil }
+
+        var entries: [CardPriceEntry] = []
+        if let cardmarket = pricing.cardmarket {
+            entries.append(contentsOf: mapCardmarketPricing(cardmarket))
+        }
+        if let tcgPlayer = pricing.tcgplayer {
+            entries.append(contentsOf: mapTCGPlayerPricing(tcgPlayer))
+        }
+        guard !entries.isEmpty else { return nil }
+
+        let refreshedAt = entries.compactMap(\.updatedAt).max()
+        return CardPricing(
+            variantID: "\(baseID)_\(language.identifier)",
+            language: language,
+            sourceProvider: .tcgDex,
+            refreshedAt: refreshedAt,
+            entries: entries
+        )
+    }
+
+    static func mapCardmarketPricing(_ dto: TCGDexCardmarketPricingDTO) -> [CardPriceEntry] {
+        let currency = dto.unit?.nonEmpty ?? "EUR"
+        var entries: [CardPriceEntry] = []
+        if dto.average != nil || dto.low != nil || dto.trend != nil {
+            entries.append(CardPriceEntry(
+                market: .cardmarket,
+                currencyCode: currency,
+                productID: dto.idProduct.map(String.init),
+                updatedAt: dto.updated?.nonEmpty,
+                low: dto.low,
+                average: dto.average,
+                trend: dto.trend
+            ))
+        }
+        if dto.averageHolo != nil || dto.lowHolo != nil || dto.trendHolo != nil {
+            entries.append(CardPriceEntry(
+                market: .cardmarket,
+                currencyCode: currency,
+                productID: dto.idProduct.map(String.init),
+                variant: "holo",
+                updatedAt: dto.updated?.nonEmpty,
+                low: dto.lowHolo,
+                average: dto.averageHolo,
+                trend: dto.trendHolo
+            ))
+        }
+        return entries
+    }
+
+    static func mapTCGPlayerPricing(_ dto: TCGDexTCGPlayerPricingDTO) -> [CardPriceEntry] {
+        let currency = dto.unit?.nonEmpty ?? "USD"
+        return dto.variants
+            .sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+            .map { variant, price in
+                CardPriceEntry(
+                    market: .tcgPlayer,
+                    currencyCode: currency,
+                    productID: price.productID.map(String.init),
+                    variant: variant,
+                    updatedAt: dto.updated?.nonEmpty,
+                    low: price.lowPrice,
+                    mid: price.midPrice,
+                    high: price.highPrice,
+                    marketPrice: price.marketPrice,
+                    directLow: price.directLowPrice
+                )
+            }
+    }
+}
+
+private extension String {
+    var nonEmpty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}

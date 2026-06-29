@@ -1,0 +1,92 @@
+import Foundation
+import Observation
+import PokeTrainerLabDomain
+import PokeTrainerLabData
+
+@Observable
+@MainActor
+final class UserProfileViewModel {
+    private(set) var profile: UserProfile
+    private(set) var isChangingLanguage = false
+    private(set) var lastSyncResult: SyncResult?
+    private(set) var error: String?
+    private(set) var downloadedLanguages: Set<CardLanguage> = []
+
+    let availableCardLanguages: [CardLanguage] = [
+        CardLanguage(identifier: "it-IT"),
+        CardLanguage(identifier: "en-US"),
+        CardLanguage(identifier: "de-DE"),
+        CardLanguage(identifier: "fr-FR"),
+        CardLanguage(identifier: "es-ES"),
+        CardLanguage(identifier: "pt-BR")
+    ]
+
+    private let userProfileRepository: any UserProfileRepository
+    private let syncOrchestrator: SyncOrchestrator
+    private let cardRepository: CardRepository
+
+    init(
+        userProfileRepository: any UserProfileRepository,
+        syncOrchestrator: SyncOrchestrator,
+        cardRepository: CardRepository
+    ) {
+        self.userProfileRepository = userProfileRepository
+        self.syncOrchestrator = syncOrchestrator
+        self.cardRepository = cardRepository
+        profile = userProfileRepository.load()
+    }
+
+    /// Discovers which languages are already present in the local database by
+    /// inspecting the `language` column on `pokemon_card` rows.
+    func loadDownloadedLanguages() async {
+        do {
+            let cards = try await cardRepository.cards()
+            downloadedLanguages = Set(cards.map(\.language))
+        } catch {
+            // Best-effort — failure here is non-fatal for UI.
+        }
+    }
+
+    /// Triggers a per-language catalog sync. When the user picks a language
+    /// that's not yet downloaded, this fans out series/sets/cards for that
+    /// language only — existing languages are left untouched.
+    func selectCardLanguage(_ language: CardLanguage) async {
+        guard !isChangingLanguage else { return }
+        isChangingLanguage = true
+        error = nil
+
+        if downloadedLanguages.contains(language) {
+            // Already on disk; just flip the user profile.
+            var updated = profile
+            updated.cardLanguage = language
+            userProfileRepository.save(updated)
+            profile = updated
+            isChangingLanguage = false
+            return
+        }
+
+        // Metadata only for the new language — cards download on-demand when
+        // the user opens an expansion. Same approach as InitialSync.
+        let result = await syncOrchestrator.syncMetadata(languages: [language])
+        lastSyncResult = result
+        if result.hasFailures {
+            error = L10n.Settings.Profile.downloadError(
+                "\(result.failures.count) failures during sync"
+            )
+        } else {
+            var updated = profile
+            updated.cardLanguage = language
+            userProfileRepository.save(updated)
+            profile = updated
+            downloadedLanguages.insert(language)
+        }
+        isChangingLanguage = false
+    }
+
+    func selectCompetitiveFormat(_ format: DeckFormat) {
+        var updated = profile
+        updated.competitiveFormat = format
+        userProfileRepository.save(updated)
+        profile = updated
+    }
+}
